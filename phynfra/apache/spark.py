@@ -1104,13 +1104,23 @@ class DataFramer ():
 
 			raise error
 
-	def statistics (self, metric: str = 'empty', columns = None, dataframe: SparkDataFrame = None) -> dict:
+	def statistics (self, metric: str = 'empty', columns = None, dataframe: SparkDataFrame = None, arguments: dict = None) -> dict:
 		'''
-		Extracts data quality metrics for the specified columns
-		metric:str - Quality metric to compute (supported: 'empty')
+		Extracts data quality metrics - for each key returns: passed, passedPercentage, reproved, reprovedPercentage (rows)
+		metric:str - Quality metric to compute:
+			'empty' - reproved when null, NaN, blank or the texts 'null'/'none' - key: column
+			'complete' - reproved when null - key: column
+			'domain' - reproved when out of arguments['values'] (null passes only when None is in values) - key: column
+			'regex' - reproved when it does not match arguments['pattern'] (null passes only when arguments['nullable'] is True) - key: column
+			'expression' - reproved when the SQL arguments['expression'] is not true for the row - key: the expression
+			'duplicated' - reproved when the combination of columns already appeared (exceeding repetitions) - key: columns joined by comma
 		columns:list|str - Columns to evaluate (defaults to all columns)
 		dataframe:SparkDataFrame - Target DataFrame (defaults to self.dataframe)
+		arguments:dict - Metric arguments: values:list (domain), pattern:str and nullable:bool (regex), expression:str (expression)
+		Time O(rows) - one aggregation ('duplicated' adds a distinct, with shuffle), Space O(columns) in the driver
 		'''
+
+		supportedMetrics = ['empty', 'complete', 'domain', 'regex', 'expression', 'duplicated']
 
 		targetDataFrame = dataframe if isinstance(dataframe, SparkDataFrame) else self.dataframe
 
@@ -1118,9 +1128,11 @@ class DataFramer ():
 
 			raise ValueError('Cannot compute statistics: DataFramer has no active DataFrame')
 
-		if (not metric) or (metric.lower() != 'empty'):
+		if (not metric) or (not isinstance(metric, str)) or (metric.lower() not in supportedMetrics):
 
-			raise ValueError("Metric '%s' is not supported. Supported metrics: ['empty']" % metric)
+			raise ValueError("Metric '%s' is not supported. Supported metrics: %s" % (metric, supportedMetrics))
+
+		metric = metric.lower()
 
 		if columns is None:
 
@@ -1138,36 +1150,128 @@ class DataFramer ():
 
 			raise ValueError('columns must be a string or list/tuple of strings!')
 
+		if (arguments is not None) and (not isinstance(arguments, dict)):
+
+			raise ValueError('arguments must be a dictionary or None!')
+
+		metricArguments = arguments if isinstance(arguments, dict) else {}
+
+		if metric == 'domain':
+
+			values = metricArguments.get('values')
+
+			if (not isinstance(values, (list, tuple, set))) or (len(values) == 0):
+
+				raise ValueError("Metric 'domain' requires arguments['values'] as a non-empty list!")
+
+		if metric == 'regex':
+
+			pattern = metricArguments.get('pattern')
+
+			if (not pattern) or (not isinstance(pattern, str)):
+
+				raise ValueError("Metric 'regex' requires arguments['pattern'] as a non-empty string!")
+
+		if metric == 'expression':
+
+			expression = metricArguments.get('expression')
+
+			if (not expression) or (not isinstance(expression, str)) or (not expression.strip()):
+
+				raise ValueError("Metric 'expression' requires arguments['expression'] as a non-empty string!")
+
 		try:
 
 			totalRows = targetDataFrame.count()
 
-			dtypesDict = dict(targetDataFrame.dtypes)
+			reprovedRows = {}
 
-			aggExprs = [
-				F.count(F.when(
-					F.col(c).isNull() |
-					(isnan(F.col(c)) if dtypesDict.get(c) in ['double', 'float'] else F.lit(False)) |
-					(F.trim(F.col(c).cast('string')) == '') |
-					(F.lower(F.col(c).cast('string')).isin('null', 'none')),
-					True
-				)).alias(c)
-				for c in targetColumns
-			]
+			if metric == 'duplicated':
 
-			aggResult = targetDataFrame.select(*aggExprs).collect()[0].asDict()
+				distinctRows = targetDataFrame.select(*targetColumns).distinct().count()
+
+				reprovedRows[','.join(targetColumns)] = totalRows - distinctRows
+
+			elif metric == 'expression':
+
+				reprovedCondition = ~F.coalesce(F.expr(expression), F.lit(False))
+
+				aggResult = targetDataFrame.select(F.count(F.when(reprovedCondition, True))).collect()[0]
+
+				reprovedRows[expression.strip()] = aggResult[0]
+
+			else:
+
+				dtypesDict = dict(targetDataFrame.dtypes)
+
+				aggExprs = []
+
+				for c in targetColumns:
+
+					if metric == 'empty':
+
+						reprovedCondition = (
+							F.col(c).isNull() |
+							(isnan(F.col(c)) if dtypesDict.get(c) in ['double', 'float'] else F.lit(False)) |
+							(F.trim(F.col(c).cast('string')) == '') |
+							(F.lower(F.col(c).cast('string')).isin('null', 'none'))
+						)
+
+					elif metric == 'complete':
+
+						reprovedCondition = F.col(c).isNull()
+
+					elif metric == 'domain':
+
+						allowedValues = [value for value in values if value is not None]
+
+						reprovedCondition = F.col(c).isNotNull()
+
+						if len(allowedValues) > 0:
+
+							reprovedCondition = F.col(c).isNotNull() & (~F.col(c).isin(allowedValues))
+
+						if len(allowedValues) == len(values):
+
+							reprovedCondition = reprovedCondition | F.col(c).isNull()
+
+					elif metric == 'regex':
+
+						reprovedCondition = F.col(c).isNotNull() & (~F.col(c).cast('string').rlike(pattern))
+
+						if metricArguments.get('nullable') != True:
+
+							reprovedCondition = reprovedCondition | F.col(c).isNull()
+
+					aggExprs.append(F.count(F.when(reprovedCondition, True)))
+
+				aggResult = targetDataFrame.select(*aggExprs).collect()[0]
+
+				for (index, c) in enumerate(targetColumns):
+
+					reprovedRows[c] = aggResult[index]
 
 			metricsResult = {}
 
-			for c in targetColumns:
+			for (key, reproved) in reprovedRows.items():
 
-				countValue = aggResult.get(c, 0)
+				passed = totalRows - reproved
 
-				percentage = round((countValue / totalRows) * 100, 2) if totalRows > 0 else 0.0
+				passedPercentage = 0.0
 
-				metricsResult[c] = {
-					'count': countValue,
-					'percentage': percentage
+				reprovedPercentage = 0.0
+
+				if totalRows > 0:
+
+					passedPercentage = round((passed / totalRows) * 100, 2)
+
+					reprovedPercentage = round((reproved / totalRows) * 100, 2)
+
+				metricsResult[key] = {
+					'passed': passed,
+					'passedPercentage': passedPercentage,
+					'reproved': reproved,
+					'reprovedPercentage': reprovedPercentage
 				}
 
 			return metricsResult
@@ -1175,4 +1279,3 @@ class DataFramer ():
 		except Exception as error:
 
 			raise error
-	
