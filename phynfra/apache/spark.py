@@ -158,6 +158,30 @@ def resolveJars (configuration: dict = None) -> dict:
 		'spark.jars': ','.join(mergeJars(jars, configuration.get('spark.jars')))
 	}
 
+def jdbcDriver (url: str) -> str:
+	'''
+	Resolve the JDBC driver class from the URL scheme (jdbc:<scheme>:...) using DRIVERS
+	Time O(1), Space O(1)
+	'''
+
+	parts = str(url).strip().split(':')
+
+	scheme = parts[1].lower() if len(parts) > 2 else ''
+
+	if scheme not in DRIVERS:
+
+		raise ValueError('Unknown JDBC scheme: %s. Expected one of: %s (or pass "driver" in arguments)' % (scheme, list(DRIVERS.keys())))
+
+	return DRIVERS[scheme]
+
+def isJdbc (fullpath: str) -> bool:
+	'''
+	Check if the URI is a JDBC URL (jdbc:<scheme>:...)
+	Time O(1), Space O(1)
+	'''
+
+	return isinstance(fullpath, str) and fullpath.strip().lower().startswith('jdbc:')
+
 class Spark ():
 	'''
 	Spark Class
@@ -334,7 +358,7 @@ class DataFramer ():
 	def read (self, fullpath: str, arguments: dict = None, version = None, timestamp = None) -> 'DataFramer':
 		'''
 		Build-in is a capacity of Spark itself with Delta Time Travel support
-		fullpath:str* - URI
+		fullpath:str* - URI; 'jdbc:<database>://...' reads from a database (see readJdbc)
 		arguments:dict - Spark read options
 		version:int|str - Version number for Delta Time Travel (versionAsOf)
 		timestamp:str - Timestamp string for Delta Time Travel (timestampAsOf)
@@ -343,6 +367,10 @@ class DataFramer ():
 		if not fullpath:
 
 			raise ValueError('Cannot read to a DataFrame an empty or None fullpath')
+
+		if isJdbc(fullpath):
+
+			return self.readJdbc(fullpath, arguments, version, timestamp)
 
 		try:
 
@@ -370,6 +398,42 @@ class DataFramer ():
 				readOptions['format'] = fileExtension if fileExtension else 'delta'
 
 			self.dataframe = self.loadDataFrameNative(fullpath, readOptions)
+
+			return self
+
+		except Exception as error:
+
+			raise error
+
+	def readJdbc (self, url: str, arguments: dict = None, version = None, timestamp = None) -> 'DataFramer':
+		'''
+		Read a table or a query from a database through Spark JDBC (driver class resolved by DRIVERS)
+		url:str* - JDBC URL (e.g. jdbc:postgresql://host:5432/database)
+		arguments:dict* - Spark JDBC options: dbtable or query (exactly one), user, password, partitionColumn, lowerBound, upperBound, numPartitions, fetchsize, driver, ...
+		Time O(rows), Space O(partition) in the local JVM
+		'''
+
+		if (version is not None) or (timestamp is not None):
+
+			raise ValueError('Time Travel (version, timestamp) is not supported on JDBC')
+
+		readOptions = arguments.copy() if isinstance(arguments, dict) else {}
+
+		if ('dbtable' in readOptions) == ('query' in readOptions):
+
+			raise ValueError('JDBC read requires exactly one of "dbtable" or "query" in arguments')
+
+		if 'driver' not in readOptions:
+
+			readOptions['driver'] = jdbcDriver(url)
+
+		readOptions['url'] = url.strip()
+
+		readOptions['format'] = 'jdbc'
+
+		try:
+
+			self.dataframe = self._spark.read.load(**readOptions)
 
 			return self
 
