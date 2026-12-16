@@ -44,19 +44,25 @@ class Excel ():
 	Reading: detective. Writing: write, fill, image, save (chainable) - workbook gives the raw openpyxl object
 	'''
 
-	def __init__ (self, source = None, spark = None, s3 = None, storage = None):
+	def __init__ (self, source = None, credentials = None, spark = None):
 		'''
-		source:bytes|io.BytesIO|str - Excel file content, local path, S3 URI (s3:// or s3a://) or Google Cloud Storage URI (gs://) - default: None (new empty workbook)
-		spark:Spark - Spark manager instance
-		s3:S3 - S3 client instance
-		storage:Storage - Google Cloud Storage client instance
+		source:bytes|io.BytesIO|str - Excel file content, local path (file:// accepted), S3 URI (s3:// or s3a://) or Google Cloud Storage URI (gs://) - default: None (new empty workbook)
+		credentials:dict - s3://: region, accessKey, secretKey | gs://: accessToken - default: None
+		spark:Spark - Spark manager instance, used by detective - default: None
+		Time O(file), Space O(file)
 		'''
+
+		if credentials is None:
+
+			credentials = {}
+
+		if not isinstance(credentials, dict):
+
+			raise ValueError('credentials must be a dict!')
+
+		self._credentials = credentials
 
 		self._spark = spark
-
-		self._s3 = s3
-
-		self._storage = storage
 
 		self._workbook = None
 
@@ -72,69 +78,93 @@ class Excel ():
 
 			return
 
-		if isinstance(source, io.BytesIO):
-
-			self._buffer = io.BytesIO(source.getvalue())
-
-		elif isinstance(source, (bytes, bytearray)):
-
-			self._buffer = io.BytesIO(source)
-
-		elif isinstance(source, str):
-
-			if source.startswith(('s3://', 's3a://')):
-
-				if (not s3) or (not isinstance(s3, S3)):
-
-					raise ValueError('An instance of S3 is required to download from S3 URI: %s' % source)
-
-				parsed = urlparse(source)
-
-				bucket = parsed.netloc
-
-				key = parsed.path.lstrip('/')
-
-				content = s3.read(bucket = bucket, keyPrefix = key, decoder = None)
-
-				if not content:
-
-					raise ValueError('Failed to download content from S3: %s' % source)
-
-				self._buffer = io.BytesIO(content)
-
-			elif source.startswith('gs://'):
-
-				if (not storage) or (not isinstance(storage, Storage)):
-
-					raise ValueError('An instance of Storage is required to download from Google Cloud Storage URI: %s' % source)
-
-				parsed = urlparse(source)
-
-				bucket = parsed.netloc
-
-				key = parsed.path.lstrip('/')
-
-				content = storage.read(bucket = bucket, keyPrefix = key, decoder = None)
-
-				if not content:
-
-					raise ValueError('Failed to download content from Google Cloud Storage: %s' % source)
-
-				self._buffer = io.BytesIO(content)
-
-			else:
-
-				with open(source, 'rb') as fileHandler:
-
-					self._buffer = io.BytesIO(fileHandler.read())
-
-		else:
-
-			raise ValueError('Unsupported source type: %s' % type(source))
+		self._buffer = io.BytesIO(self.__load(source))
 
 		self._buffer.seek(0)
 
 		self._excelFile = pandas.ExcelFile(self._buffer, engine = 'openpyxl')
+
+	def __s3 (self, uri):
+		'''
+		S3 client built from the credentials
+		Time O(1), Space O(1)
+		'''
+
+		for name in ('region', 'accessKey', 'secretKey'):
+
+			if not isinstance(self._credentials.get(name), str) or self._credentials.get(name) == '':
+
+				raise ValueError('credentials must have region, accessKey and secretKey to use the S3 URI: %s' % uri)
+
+		return S3(
+			region = self._credentials['region'],
+			accessKey = self._credentials['accessKey'],
+			secretKey = self._credentials['secretKey']
+		)
+
+	def __storage (self, uri):
+		'''
+		Google Cloud Storage client built from the credentials
+		Time O(1), Space O(1)
+		'''
+
+		if not isinstance(self._credentials.get('accessToken'), str) or self._credentials.get('accessToken') == '':
+
+			raise ValueError('credentials must have accessToken to use the Google Cloud Storage URI: %s' % uri)
+
+		return Storage(
+			accessToken = self._credentials['accessToken']
+		)
+
+	def __load (self, source):
+		'''
+		Content of a source - bytes, io.BytesIO, local path, file://, s3://, s3a:// or gs://
+		Time O(file), Space O(file)
+		'''
+
+		if isinstance(source, io.BytesIO):
+
+			return source.getvalue()
+
+		if isinstance(source, (bytes, bytearray)):
+
+			return bytes(source)
+
+		if (not isinstance(source, str)) or (not source.strip()):
+
+			raise ValueError('Unsupported source type: %s' % type(source))
+
+		if source.startswith(('s3://', 's3a://')):
+
+			parsed = urlparse(source)
+
+			content = self.__s3(source).read(bucket = parsed.netloc, keyPrefix = parsed.path.lstrip('/'), decoder = None)
+
+			if not content:
+
+				raise ValueError('Failed to download content from S3: %s' % source)
+
+			return content
+
+		if source.startswith('gs://'):
+
+			parsed = urlparse(source)
+
+			content = self.__storage(source).read(bucket = parsed.netloc, keyPrefix = parsed.path.lstrip('/'), decoder = None)
+
+			if not content:
+
+				raise ValueError('Failed to download content from Google Cloud Storage: %s' % source)
+
+			return content
+
+		if source.startswith('file://'):
+
+			source = urlparse(source).path
+
+		with open(os.path.abspath(os.path.expanduser(source)), 'rb') as fileHandler:
+
+			return fileHandler.read()
 
 	def detective (self, expectedColumns, minRatio: float = 0.6, spark = None) -> DataFramer:
 		'''
@@ -357,7 +387,7 @@ class Excel ():
 		Inserts an image anchored in a cell
 		sheet:str - Sheet name
 		cell:str - Anchor cell (e.g. 'B2')
-		source:bytes|io.BytesIO|str - Image content or local path
+		source:bytes|io.BytesIO|str - Image content, local path (file:// accepted), S3 URI or Google Cloud Storage URI
 		Time O(size), Space O(size)
 		'''
 
@@ -367,28 +397,14 @@ class Excel ():
 
 		worksheet = self.__sheet(sheet)
 
-		if isinstance(source, (bytes, bytearray)):
-
-			source = io.BytesIO(source)
-
-		elif isinstance(source, str):
-
-			with open(source, 'rb') as fileHandler:
-
-				source = io.BytesIO(fileHandler.read())
-
-		elif not isinstance(source, io.BytesIO):
-
-			raise ValueError('Unsupported image source type: %s' % type(source))
-
-		worksheet.add_image(Picture(source), cell.strip())
+		worksheet.add_image(Picture(io.BytesIO(self.__load(source))), cell.strip())
 
 		return self
 
 	def save (self, target: str = None):
 		'''
 		Saves the workbook - returns the bytes when target is None, otherwise the target
-		target:str - Local path, S3 URI (s3:// or s3a://) or Google Cloud Storage URI (gs://) - default: None
+		target:str - Local path (file:// accepted), S3 URI (s3:// or s3a://) or Google Cloud Storage URI (gs://), with the credentials of the constructor - default: None
 		Time O(cells), Space O(file) in local memory
 		'''
 
@@ -416,27 +432,25 @@ class Excel ():
 
 		if target.startswith(('s3://', 's3a://')):
 
-			if (not self._s3) or (not isinstance(self._s3, S3)):
-
-				raise ValueError('An instance of S3 is required to save to S3 URI: %s' % target)
-
 			parsed = urlparse(target)
 
-			self._s3.write(bucket = parsed.netloc, payload = content, keyPrefix = parsed.path.lstrip('/'), contentType = contentType)
+			self.__s3(target).write(bucket = parsed.netloc, payload = content, keyPrefix = parsed.path.lstrip('/'), contentType = contentType)
 
 		elif target.startswith('gs://'):
 
-			if (not self._storage) or (not isinstance(self._storage, Storage)):
-
-				raise ValueError('An instance of Storage is required to save to Google Cloud Storage URI: %s' % target)
-
 			parsed = urlparse(target)
 
-			self._storage.write(bucket = parsed.netloc, payload = content, keyPrefix = parsed.path.lstrip('/'), contentType = contentType)
+			self.__storage(target).write(bucket = parsed.netloc, payload = content, keyPrefix = parsed.path.lstrip('/'), contentType = contentType)
 
 		else:
 
-			fullpath = os.path.abspath(os.path.expanduser(target))
+			path = target
+
+			if path.startswith('file://'):
+
+				path = urlparse(path).path
+
+			fullpath = os.path.abspath(os.path.expanduser(path))
 
 			os.makedirs(os.path.dirname(fullpath), exist_ok = True)
 
