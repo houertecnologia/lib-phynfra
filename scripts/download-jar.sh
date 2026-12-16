@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pre-warm the jar cache (Docker image build): Maven packages + URL jars declared in phynfra/apache/spark.py (PACKAGES, JARS)
+# Pre-warm the jar cache (Docker image build): Maven packages + URL jars declared in phynfra/java/jars.py (PACKAGES, JARS)
 # Input:  PHYNFRA_IVY - cache directory (default: ~/.phynfra/ivy)
 # Output: $PHYNFRA_IVY/cache (Ivy) and $PHYNFRA_IVY/jars (jars)
 
