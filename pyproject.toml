@@ -34,9 +34,13 @@ watchtower = ">=3.4.0,<4.0.0"
 uuid7 = ">=0.1.0,<0.2.0"
 pyyaml = ">=6.0,<7.0"
 python-docx = "*"
+pdfplumber = "*"
 pillow = "*"
 psycopg2-binary = "*"
 pymongo = "*"
+pypdf = "*"
+fpdf2 = "*"
+weasyprint = "*"
 
 [poetry.group.dev.dependencies]
 poetry = "*"

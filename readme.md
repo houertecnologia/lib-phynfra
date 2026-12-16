@@ -31,6 +31,16 @@ pip install -e /path/to/phynfra/clone/folder
 pip install -e git+https://github.com/houertecnologia/lib-phynfra.git@v3.0#egg=phynfra
 ```
 
+## Dependências de sistema
+
+Além dos pacotes Python do `[tool.poetry.dependencies]`, o Phynfra precisa de bibliotecas instaladas no sistema operacional (máquina local e imagem Docker):
+
+| Biblioteca | Quem usa | Instalação (Debian/Ubuntu) |
+|---|---|---|
+| Pango | `phynfra.atomic.pdf.Pdf` - geração de PDF a partir de HTML + CSS (`weasyprint`) | `apt-get install -y libpango-1.0-0 libpangoft2-1.0-0` |
+
+Sem o Pango, o `import` do `phynfra.atomic.pdf` falha.
+
 ## Build
 
 Precisa-se de 2 builds do Phynfra - O próprio .whl e também todas as dependências que estão atreladas a ele, ou seja, todas as dependências do `[tool.poetry.dependencies]` devem ser instaladas em um ambiente virtual e devidamente compactadas para serem publicadas no S3. Ressalta-se, então, que o build do lib-phynfra e sua atualização no S3 são fundamentais a cada atualização de versão, ou seja, o lib-phynfra precisa de um bucket específico como se fosse um ECR.
