@@ -42,6 +42,7 @@ pypdf = "*"
 fpdf2 = "*"
 weasyprint = "*"
 selenium = "*"
+paramiko = "*"
 
 [poetry.group.dev.dependencies]
 poetry = "*"
