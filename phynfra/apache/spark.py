@@ -254,6 +254,97 @@ class Spark ():
 
 		return self.spark
 
+	def connect (self, url: str, arguments: dict = None):
+		'''
+		Open a raw JDBC connection (java.sql.Connection) inside the Spark JVM, using the same built-in jars
+		The caller owns the connection and must close it
+		url:str* - JDBC URL (e.g. jdbc:redshift://host:5439/database)
+		arguments:dict - Connection properties: user, password, driver (class override), ...
+		Time O(1), Space O(1)
+		'''
+
+		if (not url) or (not isJdbc(url)):
+
+			raise ValueError('Cannot connect without a valid JDBC URL (jdbc:<database>:...)')
+
+		properties = arguments.copy() if isinstance(arguments, dict) else {}
+
+		driverClass = properties.pop('driver', None) or jdbcDriver(url)
+
+		jvm = self.spark.sparkContext._jvm
+
+		# DriverManager does not see jars loaded by spark.jars, so the driver is instantiated by Spark's class loader
+		loader = jvm.java.lang.Thread.currentThread().getContextClassLoader()
+
+		driver = jvm.java.lang.Class.forName(driverClass, True, loader).newInstance()
+
+		javaProperties = jvm.java.util.Properties()
+
+		for (key, value) in properties.items():
+
+			javaProperties.setProperty(str(key), str(value))
+
+		connection = driver.connect(url.strip(), javaProperties)
+
+		if connection is None:
+
+			raise ValueError('Driver %s does not accept the URL: %s' % (driverClass, url))
+
+		return connection
+
+	def execute (self, url: str, sql, arguments: dict = None) -> list:
+		'''
+		Execute any SQL (DDL, INSERT, DELETE, TRUNCATE, UNLOAD, ...) through JDBC inside the Spark JVM
+		All statements run in one transaction: commit at the end, rollback if any fails. The connection is always closed
+		url:str* - JDBC URL
+		sql:str|list* - One statement or a list of statements
+		arguments:dict - Connection properties: user, password, driver (class override), ...
+		Returns the affected rows per statement (-1 when not applicable)
+		Time O(n) statements, Space O(n) locally - data never leaves the database
+		'''
+
+		statements = [sql] if isinstance(sql, str) else list(sql or [])
+
+		if (not statements) or any([(not isinstance(statement, str)) or (not statement.strip()) for statement in statements]):
+
+			raise ValueError('Cannot execute: sql must be a non-empty string or a list of non-empty strings')
+
+		connection = self.connect(url, arguments)
+
+		try:
+
+			connection.setAutoCommit(False)
+
+			affected = []
+
+			for statement in statements:
+
+				javaStatement = connection.createStatement()
+
+				try:
+
+					javaStatement.execute(statement)
+
+					affected.append(javaStatement.getUpdateCount())
+
+				finally:
+
+					javaStatement.close()
+
+			connection.commit()
+
+			return affected
+
+		except Exception as error:
+
+			connection.rollback()
+
+			raise error
+
+		finally:
+
+			connection.close()
+
 	def stop (self):
 		'''
 		Stop Spark Session
