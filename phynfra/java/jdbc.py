@@ -14,12 +14,17 @@ DRIVERS = {
 def jdbcDriver (url: str) -> str:
 	'''
 	Resolve the JDBC driver class from the URL scheme (jdbc:<scheme>:...) using DRIVERS
+	url:str - JDBC URL
 	Time O(1), Space O(1)
 	'''
 
 	parts = str(url).strip().split(':')
 
-	scheme = parts[1].lower() if len(parts) > 2 else ''
+	scheme = ''
+
+	if len(parts) > 2:
+
+		scheme = parts[1].lower()
 
 	if scheme not in DRIVERS:
 
@@ -30,7 +35,12 @@ def jdbcDriver (url: str) -> str:
 def isJdbc (fullpath: str) -> bool:
 	'''
 	Check if the URI is a JDBC URL (jdbc:<scheme>:...)
+	fullpath:str - URI
 	Time O(1), Space O(1)
 	'''
 
-	return isinstance(fullpath, str) and fullpath.strip().lower().startswith('jdbc:')
+	if not isinstance(fullpath, str):
+
+		return False
+
+	return fullpath.strip().lower().startswith('jdbc:')

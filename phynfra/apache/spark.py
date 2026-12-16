@@ -154,11 +154,21 @@ class Spark ():
 		Time O(n) statements, Space O(n) locally - data never leaves the database
 		'''
 
-		statements = [sql] if isinstance(sql, str) else list(sql or [])
+		statements = sql
 
-		if (not statements) or any([(not isinstance(statement, str)) or (not statement.strip()) for statement in statements]):
+		if isinstance(sql, str):
+
+			statements = [sql]
+
+		if (not statements) or (not isinstance(statements, (list, tuple))):
 
 			raise ValueError('Cannot execute: sql must be a non-empty string or a list of non-empty strings')
+
+		for statement in statements:
+
+			if (not isinstance(statement, str)) or (not statement.strip()):
+
+				raise ValueError('Cannot execute: sql must be a non-empty string or a list of non-empty strings')
 
 		connection = self.connect(url, arguments)
 
@@ -409,7 +419,11 @@ class DataFramer ():
 
 			raise ValueError('Partition columns are not supported on JDBC write')
 
-		effectiveMode = 'overwrite' if (overwrite is True) else mode
+		effectiveMode = mode
+
+		if (overwrite is True):
+
+			effectiveMode = 'overwrite'
 
 		writeOptions.pop('format', None)
 
