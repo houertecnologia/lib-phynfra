@@ -441,10 +441,56 @@ class DataFramer ():
 
 			raise error
 
+	def writeJdbc (self, url: str, arguments: dict = None, dataframe: SparkDataFrame = None, mode: str = 'append', partitions = None, overwrite: bool = None) -> 'DataFramer':
+		'''
+		Write the DataFrame to a database table through Spark JDBC (driver class resolved by DRIVERS)
+		url:str* - JDBC URL (e.g. jdbc:redshift://host:5439/database)
+		arguments:dict* - Spark JDBC options: dbtable (required), user, password, batchsize, truncate, numPartitions, driver, ...
+		dataframe:SparkDataFrame - DataFrame to be written (defaults to self.dataframe)
+		mode:str - Write mode ('append', 'overwrite', 'ignore', 'error', defaults to 'append')
+		Time O(rows), Space O(partition) in the local JVM
+		'''
+
+		targetDataFrame = dataframe if isinstance(dataframe, SparkDataFrame) else self.dataframe
+
+		if not targetDataFrame:
+
+			raise ValueError('Cannot write: DataFramer has no active DataFrame')
+
+		writeOptions = arguments.copy() if isinstance(arguments, dict) else {}
+
+		if not writeOptions.get('dbtable'):
+
+			raise ValueError('JDBC write requires "dbtable" in arguments')
+
+		if partitions or ('partitions' in writeOptions) or ('partition_columns' in writeOptions):
+
+			raise ValueError('Partition columns are not supported on JDBC write')
+
+		effectiveMode = 'overwrite' if (overwrite is True) else mode
+
+		writeOptions.pop('format', None)
+
+		if 'driver' not in writeOptions:
+
+			writeOptions['driver'] = jdbcDriver(url)
+
+		writeOptions['url'] = url.strip()
+
+		try:
+
+			targetDataFrame.write.format('jdbc').options(**writeOptions).mode(effectiveMode).save()
+
+			return self
+
+		except Exception as error:
+
+			raise error
+
 	def write (self, fullpath: str, arguments: dict = None, dataframe: SparkDataFrame = None, mode: str = 'append', partitions = None, overwrite: bool = None) -> 'DataFramer':
 		'''
 		Unified write method supporting simple and partitioned writes with Delta Lake default
-		fullpath:str* - Target URI (e.g. s3a://..., file://...)
+		fullpath:str* - Target URI (e.g. s3a://..., file://...); 'jdbc:<database>://...' writes to a database table (see writeJdbc)
 		arguments:dict - Spark write options
 		dataframe:SparkDataFrame - DataFrame to be written (defaults to self.dataframe)
 		mode:str - Write mode ('append', 'overwrite', 'ignore', 'error', defaults to 'append')
@@ -455,6 +501,10 @@ class DataFramer ():
 		if (not fullpath) or (not isinstance(fullpath, str)):
 
 			raise ValueError('Cannot write to a destination without a valid fullpath string')
+
+		if isJdbc(fullpath):
+
+			return self.writeJdbc(fullpath, arguments, dataframe, mode, partitions, overwrite)
 
 		targetDataFrame = dataframe if isinstance(dataframe, SparkDataFrame) else self.dataframe
 
