@@ -73,7 +73,7 @@ class Word ():
 		self._document = Document(self._buffer)
 
 	def placeholders (self) -> dict:
-		'''
+		r'''
 		Scans paragraphs and table cells to extract tags in r'\{\$([a-zA-Z0-9_]+)\}' format
 		Returns categorized dict {'inline': [...], 'table': [...], 'image': [...]}
 		'''
