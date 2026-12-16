@@ -38,8 +38,11 @@ Além dos pacotes Python do `[tool.poetry.dependencies]`, o Phynfra precisa de b
 | Biblioteca | Quem usa | Instalação (Debian/Ubuntu) |
 |---|---|---|
 | Pango | `phynfra.atomic.pdf.Pdf` - geração de PDF a partir de HTML + CSS (`weasyprint`) | `apt-get install -y libpango-1.0-0 libpangoft2-1.0-0` |
+| Chromium + chromedriver | `phynfra.atomic.browser.Browser` - navegador headless (`selenium`) | `apt-get install -y chromium chromium-driver` |
 
 Sem o Pango, o `import` do `phynfra.atomic.pdf` falha.
+
+O `Browser` localiza o navegador pelas variáveis de ambiente `PHYNFRA_CHROME` (ex.: `/usr/bin/chromium`) e `PHYNFRA_CHROMEDRIVER` (ex.: `/usr/bin/chromedriver`). Sem elas, o Selenium Manager tenta localizar ou baixar o Chrome, o que exige internet e não funciona em Linux arm64.
 
 ## Build
 
