@@ -109,4 +109,4 @@ class Fetcher ():
 
 		except Exception as requestError:
 
-			raise ValueError('Request to %s by %s raised an internal error' % (url, verb)) from requestError
+			raise ValueError('Request to %s by %s raised an internal error' % (self.url, verb)) from requestError
